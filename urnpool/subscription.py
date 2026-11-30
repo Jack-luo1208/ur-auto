@@ -352,7 +352,10 @@ def to_clash(nodes, mixed_port=7890):
     ]
     for nm in names:
         lines.append("      - %s" % yq(nm))
-    lines += ["      - AUTO", "      - DIRECT"]
+    # AUTO 组仅在有节点时生成；0 节点时不能引用，否则 Clash 报 'AUTO' not found
+    if names:
+        lines += ["      - AUTO"]
+    lines += ["      - DIRECT"]
     if names:
         lines += [
             "  - name: AUTO",
