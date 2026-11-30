@@ -27,22 +27,9 @@ URnetwork 免费档账号池 + 自动订阅（Clash）+ PushPlus 推送。
 
 1. `Jack-luo1208/ur-auto` → Settings → Secrets and variables → Actions → `PUSHPLUS_TOKEN`（已配置）。推送目标走 `config.json` 里的 `pushplus_topic: "clash"`（群组）——**不要删掉这个 topic**：实测该账号的一对一消息虽然返回 `code=200` 但微信收不到，只有发到 `clash` 群组才能收到。私密群成员需在「群配置 → 查看二维码」扫码入群。
 2. 首次运行会自动 bootstrap：注册 1 个 active + 5 个候补。
-3. 由**外部定时器**每 2 小时触发一次 `workflow_dispatch`（GitHub 自带 cron 在高负载下会丢轮次，已从 workflow 移除）；也可在 Actions 页点 **Run workflow** 手动触发。
+3. workflow 里的 `schedule: "17 */2 * * *"`（UTC，每 2 小时）自动触发；也可在 Actions 页点 **Run workflow** 手动触发。
 
-## 外部定时器（cron-job.org）
-
-免费版即可满足，每 2 小时执行一次：
-
-| 项 | 值 |
-|---|---|
-| URL | `https://api.github.com/repos/Jack-luo1208/ur-auto/actions/workflows/pool.yml/dispatches` |
-| 方法 | `POST` |
-| 请求头 | `Authorization: Bearer <PAT>`、`Accept: application/vnd.github+json` |
-| Body | `{"ref":"main"}` |
-
-PAT 用 Fine-grained token：Resource owner 选 `Jack-luo1208`，只授权 `ur-auto` 仓库，Permissions 里 **Actions: Read and write**（其余默认），有效期按需设置。PAT 只存在定时器里，不入仓库。
-
-本机也可直接触发：`python tools/dispatch_ci.py`（从环境变量 `GH_PAT` 或 `~/.ur-auto/gh_pat` 读取 token，不会打印它）。
+定时由 GitHub 自带 scheduler 负责（`schedule` 事件）。手动触发另可用 `python tools/dispatch_ci.py`（从环境变量 `GH_PAT` 或 `~/.ur-auto/gh_pat` 读取 token，不会打印它），它调 `workflow_dispatch`，适合临时补跑。
 
 **推送失败即失败**：`urnpool pipeline` 在 PushPlus 投递失败时以非零退出，CI 直接报错，不会"全绿却一条没发"。
 
