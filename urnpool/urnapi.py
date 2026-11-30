@@ -105,12 +105,20 @@ class Urn:
         res = self._call("/network/find-provider-locations", {"query": query})
         return res.get("locations") or []
 
-    def find_providers(self, location_id, count=8, exclude=None):
+    def find_providers(self, location_id, count=8, exclude=None, log=None):
         body = {"specs": [{"location_id": location_id}], "count": count}
-        if exclude:
-            body["exclude_client_ids"] = list(exclude)[:200]
+        # 不要传 exclude_client_ids：平台对该参数会返回空列表（实测任意 ID
+        # 都会导致 0 provider），改由调用方在本地过滤 bad provider。
         res = self._call("/network/find-providers2", body)
-        return res.get("providers") or []
+        providers = res.get("providers") or []
+        if exclude:
+            before = len(providers)
+            providers = [p for p in providers if p.get("client_id") not in exclude]
+            if log and before != len(providers):
+                log("  filtered %d bad providers locally" % (before - len(providers)))
+        if not providers and log:
+            log("  find-providers empty: keys=%s" % list(res)[:6])
+        return providers
 
     def auth_client(self, api_key, provider_client_id):
         res = self._call("/network/auth-client", {"proxy_config": {"initial_device_state": {

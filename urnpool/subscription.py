@@ -218,9 +218,9 @@ def mint_node(api, api_key, location, rank=0, attempts=2, log=print, require_hin
 
     label = "%s/%s" % (loc.get("_cc") or loc.get("country_code") or "??", loc.get("city") or loc.get("name"))
     try:
-        providers = api.find_providers(loc["location_id"], count=10, exclude=exclude)
+        providers = api.find_providers(loc["location_id"], count=20, exclude=exclude, log=log)
     except Exception:
-        providers = api.find_providers(loc["location_id"], count=10)
+        providers = api.find_providers(loc["location_id"], count=20, log=log)
     providers.sort(key=lambda p: p.get("estimated_bytes_per_second") or 0, reverse=True)
     for prov in providers[:attempts]:
         pt = api.auth_client(api_key, prov["client_id"])
