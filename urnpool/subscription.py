@@ -272,9 +272,10 @@ def mint_node(api, api_key, location, rank=0, attempts=2, log=print, require_hin
             "type": "socks5",
             # 本地 DNS 常被 Clash/TUN 污染成 198.18.x（fake IP），写域名会让客户端
             # 拨到假地址而超时。CI 验证时已用 resolve_host 拿到真实 IP，一并写进
-            # 订阅让客户端跳过本地 DNS；server_host 保留原域名备查。
-            "server": host,
-            "server_ip": dial,
+            # 直接用公共 DoH 解析出的服务器 IP 当 server：客户端无需 DNS 解析，
+            # 不受本地 fake-ip/污染影响，任何网络/设备都能连（服务器公网 IP 全球可达）。
+            "server": dial,
+            "server_host": host,
             "port": int(s_port),
             "username": pt["auth_token"],
             "password": "",
@@ -318,9 +319,9 @@ def to_clash(nodes, mixed_port=7890):
         "    - crisp.bringyour.com",
         "    - '*.bringyour.com'",
     ]
-    # 静态映射：CI 用公共 DoH 解析出的真实 IP，绕开本地 fake-ip DNS 污染。
-    # 对所有设备/网络通用（是服务器的公共 IP，不是客户端本机 IP）。
-    hosts = [(n.get("server_ip"), n.get("server")) for n in nodes if n.get("server_ip")]
+    # server 已直接用 IP，不依赖客户端 DNS。仍保留域名→IP 映射，
+    # 以备规则里出现域名时也能解析到正确地址（服务器公网 IP，全球通用）。
+    hosts = [(n.get("server"), n.get("server_host")) for n in nodes if n.get("server_host")]
     if hosts:
         lines.append("hosts:")
         for ip, host in hosts:
