@@ -225,6 +225,7 @@ def mint_node(api, api_key, location, rank=0, attempts=2, log=print, require_hin
     for prov in providers[:attempts]:
         pt = api.auth_client(api_key, prov["client_id"])
         if not pt.get("auth_token"):
+            log("  no auth_token for %s (keys=%s)" % (prov["client_id"][:8], list(pt)[:5]))
             if mark_bad:
                 mark_bad(prov["client_id"], "no auth_token")
             continue
