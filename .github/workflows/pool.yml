@@ -2,8 +2,9 @@ name: urn-pool
 
 on:
   schedule:
-    # every 2 hours at :17 (UTC)
-    - cron: "17 */2 * * *"
+    # GitHub 免费 scheduler 会延迟/漏跑。每小时都有机会，配合下面的
+    # freshness gate（6h 内已更新则跳过），既不漏跑也不重复烧额度/推送。
+    - cron: "17 * * * *"
   workflow_dispatch:
   push:
     branches: [main]
@@ -25,6 +26,8 @@ jobs:
     timeout-minutes: 32
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -34,9 +37,40 @@ jobs:
       - name: Install deps
         run: pip install -r requirements.txt
 
+      # 订阅新鲜度门控：sub2 分支 6 小时内有更新就整轮跳过（shrink runs）。
+      # 手动触发和 push 不受门控，强制跑。
+      - name: Freshness gate
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "non-schedule event: run forced"
+            exit 0
+          fi
+          LAST=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/branches/sub2" \
+            | python3 -c "import sys,json;d=json.load(sys.stdin);print(d.get('commit',{}).get('commit',{}).get('committer',{}).get('date',''))" 2>/dev/null || true)
+          if [ -z "$LAST" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "sub2 not found: run forced"
+            exit 0
+          fi
+          AGE=$(( ($(date +%s) - $(date -u -d "$LAST" +%s)) / 3600 ))
+          echo "sub2 last updated: $LAST (${AGE}h ago)"
+          if [ "$AGE" -lt 6 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "fresh enough, skipping to save quota and avoid duplicate pushes"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "stale subscription, running pipeline"
+          fi
+
       # state/ holds pool.db (accounts + balances). It never enters git:
       # it is restored/saved through the Actions cache instead.
       - name: Restore pool state
+        if: steps.gate.outputs.skip != 'true'
         uses: actions/cache@v4
         with:
           path: state
@@ -45,6 +79,7 @@ jobs:
             urnpool-state-
 
       - name: Run pool pipeline (tick -> Clash -> PushPlus)
+        if: steps.gate.outputs.skip != 'true'
         env:
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN || vars.PUSHPLUS_TOKEN }}
           PUSHPLUS_TOPIC: ${{ secrets.PUSHPLUS_TOPIC || vars.PUSHPLUS_TOPIC }}
@@ -56,7 +91,7 @@ jobs:
       # sub2 分支只放根目录一个 clash.yaml，每轮 force-push 覆盖。
       # ghproxy 直连 raw，无 CDN 缓存；jsDelivr purge 会被限流，故不用 CDN。
       - name: Publish subscription to sub2 branch
-        if: success()
+        if: success() && steps.gate.outputs.skip != 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -68,7 +103,7 @@ jobs:
           git push --force origin sub2
 
       - name: Upload run summary (no credentials)
-        if: always()
+        if: always() && steps.gate.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: urn-sub-${{ github.run_number }}
