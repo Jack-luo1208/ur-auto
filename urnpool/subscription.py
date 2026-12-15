@@ -286,12 +286,12 @@ def mint_node(api, api_key, location, rank=0, attempts=2, log=print, require_hin
             "name": "UR-%s-%s-%s-%02d" % (cc, city.replace(" ", ""), isp, rank + 1),
             "type": proxy_type,
             "proxy_type": proxy_type,
-            # 本地 DNS 常被 Clash/TUN 污染成 198.18.x（fake IP），写域名会让客户端
-            # 拨到假地址而超时。CI 验证时已用 resolve_host 拿到真实 IP，一并写进
-            # 直接用公共 DoH 解析出的服务器 IP 当 server：客户端无需 DNS 解析，
-            # 不受本地 fake-ip/污染影响，任何网络/设备都能连（服务器公网 IP 全球可达）。
-            "server": dial,
+            # UR 的 edge 代理要求连接时带正确的域名 Host/SNI；直接写 IP 会导致
+            # 部分站点路由失败（实测 ipify 用 IP=000、用域名=200）。
+            # server 写域名，同时用 hosts: 把域名固定到真实 IP，避免本地 fake-ip 污染。
+            "server": host,
             "server_host": host,
+            "server_ip": dial,
             "port": out_port,
             "username": pt["auth_token"],
             "password": "",
@@ -339,7 +339,7 @@ def to_clash(nodes, mixed_port=7890):
     ]
     # server 已直接用 IP，不依赖客户端 DNS。仍保留域名→IP 映射，
     # 以备规则里出现域名时也能解析到正确地址（服务器公网 IP，全球通用）。
-    hosts = [(n.get("server"), n.get("server_host")) for n in nodes if n.get("server_host")]
+    hosts = [(n.get("server_ip") or n.get("server"), n.get("server_host")) for n in nodes if n.get("server_host")]
     if hosts:
         lines.append("hosts:")
         for ip, host in hosts:
