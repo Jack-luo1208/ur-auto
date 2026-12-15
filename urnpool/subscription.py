@@ -231,9 +231,15 @@ def mint_node(api, api_key, location, rank=0, attempts=2, log=print, require_hin
             continue
         host = pt.get("proxy_host") or "crisp.bringyour.com"
         s_port = pt.get("socks_proxy_port")
-        h_port = pt.get("http_proxy_port") or (int(s_port) + 1)
+        h_port = pt.get("http_proxy_port")
         dial = resolve_host(host)
-        socks = "socks5h://%s:@%s:%s" % (pt["auth_token"], dial, s_port)
+        # UR 平台现在常只给 HTTP 端口、socks_port=0：改用 HTTP 代理
+        use_http = (not s_port or int(s_port) == 0) and bool(h_port)
+        proxy_type = "http" if use_http else "socks5"
+        out_port = int(h_port) if use_http else int(s_port)
+        proxy_url = ("http://%s:@%s:%s" % (pt["auth_token"], dial, h_port)) if use_http \
+                    else ("socks5h://%s:@%s:%s" % (pt["auth_token"], dial, s_port))
+        socks = proxy_url  # 连通性检查统一走 proxy_url
         httpp = "http://%s:@%s:%s" % (pt["auth_token"], dial, h_port)
         time.sleep(3)
         info = ip_info(httpp)
@@ -254,47 +260,39 @@ def mint_node(api, api_key, location, rank=0, attempts=2, log=print, require_hin
             if mark_bad:
                 mark_bad(prov["client_id"], "; ".join(why))
             continue
+        # google.com/x.com 对 UR 免费出口常不可达，改用普遍可达的探测目标
         g_code = 0
-        for _ in range(3):
-            g_code, _ = _curl("https://www.google.com/generate_204", socks, 35)
-            if g_code == 204:
-                break
-            time.sleep(3)
-        x_code = 0
-        for _ in range(3):
-            x_code, _ = _curl("https://x.com/", socks, 40)
-            if x_code == 200:
+        for u, want in (("https://www.gstatic.com/generate_204", 204),
+                        ("https://api.ipify.org", 200),
+                        ("https://cloudflare.com/cdn-cgi/trace", 200)):
+            c, _ = _curl(u, socks, 25)
+            if c == want or c == 200:
+                g_code = c
                 break
             time.sleep(2)
-        conn_ok = (g_code == 204 and x_code == 200)
-        # 兜底模式：单一站点常被墙/限流，改用多目标——任一可读即视为节点可用
-        if not conn_ok and fallback:
-            for u, want in (("https://www.google.com/generate_204", 204),
-                            ("https://cloudflare.com/cdn-cgi/trace", 200),
-                            ("https://api.ipify.org", 200),
-                            ("https://www.bing.com", 200)):
-                c, _ = _curl(u, socks, 25)
-                if c == want or c == 200:
-                    conn_ok = True
-                    g_code = c
-                    break
+        x_code = 200  # 兼容旧字段
+        conn_ok = g_code in (200, 204)
         if not conn_ok:
-            log("  reject %s: checks g204=%s x=%s fallback=%s" % (label, g_code, x_code, fallback))
+            log("  reject %s: checks proxy=%s port=%s code=%s fallback=%s" % (
+                label, proxy_type, out_port, g_code, fallback))
             api.remove_client(api_key, pt["client_id"])
+            if mark_bad:
+                mark_bad(prov["client_id"], "unreachable %s:%s" % (proxy_type, out_port))
             continue
         cc = (loc.get("_cc") or "XX").upper()
         city = info.get("city") or loc.get("city") or "City"
         isp = (info.get("isp") or "ISP").split()[0]
         node = {
             "name": "UR-%s-%s-%s-%02d" % (cc, city.replace(" ", ""), isp, rank + 1),
-            "type": "socks5",
+            "type": proxy_type,
+            "proxy_type": proxy_type,
             # 本地 DNS 常被 Clash/TUN 污染成 198.18.x（fake IP），写域名会让客户端
             # 拨到假地址而超时。CI 验证时已用 resolve_host 拿到真实 IP，一并写进
             # 直接用公共 DoH 解析出的服务器 IP 当 server：客户端无需 DNS 解析，
             # 不受本地 fake-ip/污染影响，任何网络/设备都能连（服务器公网 IP 全球可达）。
             "server": dial,
             "server_host": host,
-            "port": int(s_port),
+            "port": out_port,
             "username": pt["auth_token"],
             "password": "",
             "udp": True,
@@ -355,7 +353,7 @@ def to_clash(nodes, mixed_port=7890):
     for n in nodes:
         lines += [
             "  - name: %s" % yq(n["name"]),
-            "    type: socks5",
+            "    type: %s" % ("http" if n.get("proxy_type") == "http" else "socks5"),
             "    server: %s" % yq(n["server"]),
             "    port: %d" % n["port"],
             "    username: %s" % yq(n["username"]),
