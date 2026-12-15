@@ -400,7 +400,8 @@ def to_clash(nodes, mixed_port=7890):
 def to_links(nodes):
     out = []
     for n in nodes:
-        out.append("socks://%s:@%s:%d#%s" % (n["username"], n["server"], n["port"], n["name"]))
+        scheme = "http" if n.get("proxy_type") == "http" else "socks"
+        out.append("%s://%s:@%s:%d#%s" % (scheme, n["username"], n["server"], n["port"], n["name"]))
     return "\n".join(out) + ("\n" if out else "")
 
 
