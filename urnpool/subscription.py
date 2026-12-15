@@ -286,12 +286,11 @@ def mint_node(api, api_key, location, rank=0, attempts=2, log=print, require_hin
             "name": "UR-%s-%s-%s-%02d" % (cc, city.replace(" ", ""), isp, rank + 1),
             "type": proxy_type,
             "proxy_type": proxy_type,
-            # UR 的 edge 代理要求连接时带正确的域名 Host/SNI；直接写 IP 会导致
-            # 部分站点路由失败（实测 ipify 用 IP=000、用域名=200）。
-            # server 写域名，同时用 hosts: 把域名固定到真实 IP，避免本地 fake-ip 污染。
-            "server": host,
+            # 直接写 DoH 实时解析出的真实 IP：客户端无需 DNS，彻底绕开 fake-ip/DNS 污染。
+            # （国内 TUN 客户端常把 bringyour.com 解析成 198.18.x 导致超时）
+            # IP 由每轮 CI 重新解析，跟随 edge 轮换。
+            "server": dial,
             "server_host": host,
-            "server_ip": dial,
             "port": out_port,
             "username": pt["auth_token"],
             "password": "",
@@ -337,9 +336,8 @@ def to_clash(nodes, mixed_port=7890):
         "    - crisp.bringyour.com",
         "    - '*.bringyour.com'",
     ]
-    # server 已直接用 IP，不依赖客户端 DNS。仍保留域名→IP 映射，
-    # 以备规则里出现域名时也能解析到正确地址（服务器公网 IP，全球通用）。
-    hosts = [(n.get("server_ip") or n.get("server"), n.get("server_host")) for n in nodes if n.get("server_host")]
+    # server 已是真实 IP，无需 DNS。保留域名→IP 映射仅作参考。
+    hosts = [(n.get("server"), n.get("server_host")) for n in nodes if n.get("server_host")]
     if hosts:
         lines.append("hosts:")
         for ip, host in hosts:
