@@ -199,7 +199,7 @@ def discover_locations(api, cfg, log=print):
 
 
 def mint_node(api, api_key, location, rank=0, attempts=2, log=print, require_hint=False, strict_city=False,
-              exclude=None, mark_bad=None):
+              exclude=None, mark_bad=None, allow_fallback=False):
     """Pin one provider in a location and return a verified node dict, or None.
 
     `location` is a location dict from discovery (preferred) or a text query.
@@ -243,7 +243,12 @@ def mint_node(api, api_key, location, rank=0, attempts=2, log=print, require_hin
             op = second_opinion(info.get("query") or "")
             if op.get("bad"):
                 ok, why = False, ["second opinion: %s/%s" % (op.get("org") or op.get("isp"), op.get("domain"))]
-        if not ok:
+        # 兜底模式：忽略机房判定，只要能取到出口信息就继续（后面仍要过连通性检查）
+        fallback = False
+        if not ok and allow_fallback and info and info.get("query"):
+            fallback = True
+            log("  fallback (datacenter) %s: %s" % (label, "; ".join(why)))
+        if not ok and not fallback:
             log("  reject %s: %s" % (label, "; ".join(why)))
             api.remove_client(api_key, pt["client_id"])
             if mark_bad:
@@ -261,8 +266,20 @@ def mint_node(api, api_key, location, rank=0, attempts=2, log=print, require_hin
             if x_code == 200:
                 break
             time.sleep(2)
-        if g_code != 204 or x_code != 200:
-            log("  reject %s: checks g204=%s x=%s" % (label, g_code, x_code))
+        conn_ok = (g_code == 204 and x_code == 200)
+        # 兜底模式：单一站点常被墙/限流，改用多目标——任一可读即视为节点可用
+        if not conn_ok and fallback:
+            for u, want in (("https://www.google.com/generate_204", 204),
+                            ("https://cloudflare.com/cdn-cgi/trace", 200),
+                            ("https://api.ipify.org", 200),
+                            ("https://www.bing.com", 200)):
+                c, _ = _curl(u, socks, 25)
+                if c == want or c == 200:
+                    conn_ok = True
+                    g_code = c
+                    break
+        if not conn_ok:
+            log("  reject %s: checks g204=%s x=%s fallback=%s" % (label, g_code, x_code, fallback))
             api.remove_client(api_key, pt["client_id"])
             continue
         cc = (loc.get("_cc") or "XX").upper()
@@ -289,6 +306,8 @@ def mint_node(api, api_key, location, rank=0, attempts=2, log=print, require_hin
             "as": info.get("as"),
             "g204": g_code,
             "xcom": x_code,
+            "fallback": fallback,
+            "exit_type": "datacenter" if fallback else "residential",
             "client_id": pt["client_id"],
         }
         log("  node %s %s %s %s g204=%s x=%s" % (info.get("query"), cc, city, info.get("isp"), g_code, x_code))
