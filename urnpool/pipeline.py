@@ -105,33 +105,45 @@ def build_nodes(p, cfg, log=print):
     def out_of_budget():
         return time.time() - started > budget
 
-    if cfg.get("location_mode", "auto") == "auto":
-        plan = subscription.discover_locations(p.api, cfg, log=log)
-        for loc in plan:
+    allow_fb = bool(cfg.get("allow_datacenter_fallback", True))
+    fb_budget = float(cfg.get("fallback_budget_seconds", 420))
+
+    def mint_loop(plan_items, fallback=False):
+        nonlocal started
+        for loc in plan_items:
             if len(nodes) >= want:
                 break
-            if out_of_budget():
-                log("  mint budget reached (%.0fs), publishing what we have" % budget)
+            if time.time() - started > (budget + (fb_budget if fallback else 0)):
+                log("  mint budget reached, publishing what we have")
                 break
-            if loc.get("_cc") in used_cc:
-                continue  # 尽量一个国家只出一个节点，覆盖面更广
-            log("pin: %s/%s" % (loc.get("_cc"), loc.get("city")))
+            key = loc.get("_cc") if isinstance(loc, dict) else str(loc)
+            if key in used_cc:
+                continue
+            log("pin%s: %s" % ("[fallback]" if fallback else "",
+                              ("%s/%s" % (loc.get("_cc"), loc.get("city"))) if isinstance(loc, dict) else loc))
             node = subscription.mint_node(p.api, acc["api_key"], loc, rank=len(nodes), log=log,
                                           require_hint=hint, strict_city=strict_city,
-                                          exclude=exclude, mark_bad=mark_bad)
+                                          exclude=exclude, mark_bad=mark_bad,
+                                          allow_fallback=fallback)
             if node:
                 nodes.append(node)
-                used_cc.add(loc.get("_cc"))
+                used_cc.add(key)
+
+    if cfg.get("location_mode", "auto") == "auto":
+        plan = subscription.discover_locations(p.api, cfg, log=log)
+        mint_loop(plan, fallback=False)
+        # 双轨：严格住宅没凑够，再跑一轮机房兜底（只接受连通性达标者）
+        if allow_fb and len(nodes) < want:
+            log("strict pass got %d/%d nodes, trying datacenter fallback" % (len(nodes), want))
+            used_cc.clear()
+            mint_loop(plan, fallback=True)
     else:
-        for query in cfg.get("node_locations", []):
-            if len(nodes) >= want or out_of_budget():
-                break
-            log("pin: %s" % query)
-            node = subscription.mint_node(p.api, acc["api_key"], query, rank=len(nodes), log=log,
-                                          require_hint=hint, strict_city=strict_city,
-                                          exclude=exclude, mark_bad=mark_bad)
-            if node:
-                nodes.append(node)
+        queries = cfg.get("node_locations", [])
+        mint_loop(queries, fallback=False)
+        if allow_fb and len(nodes) < want:
+            log("strict pass got %d/%d nodes, trying datacenter fallback" % (len(nodes), want))
+            used_cc.clear()
+            mint_loop(queries, fallback=True)
     return nodes
 
 
@@ -147,7 +159,7 @@ def render_and_push(p, cfg, out_dir, do_push, log=print):
     open(path_txt, "w", encoding="utf-8", newline="\n").write(links)
     log("subscription: %d nodes, format=%s -> %s" % (len(nodes), mode, path_yaml))
 
-    summary = {"nodes": [{k: n.get(k) for k in ("name", "ip", "cc", "country", "city", "isp", "g204", "xcom")}
+    summary = {"nodes": [{k: n.get(k) for k in ("name", "ip", "cc", "country", "city", "isp", "g204", "xcom", "exit_type")}
                          for n in nodes],
                "clash_bytes": len(clash), "format": mode,
                "ts": time.strftime("%Y-%m-%d %H:%M:%S")}
@@ -160,15 +172,16 @@ def render_and_push(p, cfg, out_dir, do_push, log=print):
         head = "<h3>URnetwork 订阅（Clash）</h3>"
         if nodes:
             rows = "".join(
-                "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
+                "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
                     html.escape(n["name"]), html.escape(str(n.get("ip"))),
                     html.escape("%s %s" % (n.get("cc") or "", n.get("city") or "")),
-                    html.escape(str(n.get("isp"))), html.escape("%s/%s" % (n.get("g204"), n.get("xcom"))))
+                    html.escape(str(n.get("isp"))), html.escape("%s/%s" % (n.get("g204"), n.get("xcom"))),
+                    html.escape("机房兜底" if n.get("fallback") else "住宅"))
                 for n in nodes)
             head += ("<table border=1 cellspacing=0 cellpadding=4><tr><th>节点</th><th>出口 IP</th>"
-                     "<th>国家/城市</th><th>ISP</th><th>204/x</th></tr>%s</table>" % rows)
+                     "<th>国家/城市</th><th>ISP</th><th>连通</th><th>类型</th></tr>%s</table>" % rows)
         else:
-            head += "<p>本轮未取到合格住宅出口（全部被淘汰）。</p>"
+            head += "<p>本轮未取到任何可用出口（住宅与机房兜底均被淘汰）。</p>"
         sub_url = cfg.get("subscription_url", "").strip()
         if sub_url:
             # 只推订阅链接，不在消息里塞整份配置（yaml 含凭据，且手机端复制不便）
