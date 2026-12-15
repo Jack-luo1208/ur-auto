@@ -46,5 +46,7 @@
   "pushplus_token": "",
   "strict_city": false,
   "mint_budget_seconds": 900,
-  "bad_provider_ttl_seconds": 86400
+  "bad_provider_ttl_seconds": 86400,
+  "allow_datacenter_fallback": true,
+  "fallback_budget_seconds": 420
 }
